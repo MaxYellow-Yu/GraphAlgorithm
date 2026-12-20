@@ -33,20 +33,31 @@ class WeightedMatching
             if (g[u][b].w && base[u] != b && state[base[u]] == outer)
                 update(u, b);
     }
+    // Nested blossoms form a tree. Reuse heap storage across traversals.
+    List pending;
+    std::vector<std::pair<int, int>> pairs;
+    template <class Visit> void traverse(int root, Visit visit)
+    {
+        pending.push_back(root);
+        while (!pending.empty())
+        {
+            int b = pending.back();
+            pending.pop_back();
+            visit(b);
+            if (b > n)
+                pending.insert(pending.end(), child[b].rbegin(), child[b].rend());
+        }
+    }
     void enqueue(int b)
     {
-        if (b <= n)
-            q.push(b);
-        else
-            for (int c : child[b])
-                enqueue(c);
+        traverse(b, [&](int x) {
+            if (x <= n)
+                q.push(x);
+        });
     }
     void assign(int b, int top)
     {
-        base[b] = top;
-        if (b > n)
-            for (int c : child[b])
-                assign(c, top);
+        traverse(b, [&](int x) { base[x] = top; });
     }
     // Orient the odd cycle so that the prefix before entry is even.
     int prefix(int b, int entry)
@@ -60,18 +71,25 @@ class WeightedMatching
         }
         return i;
     }
-    void pair_to(int u, int v)
+    void pair_to(int from, int to)
     {
-        Link e = g[u][v];
-        mate[u] = e.v;
-        if (u <= n)
-            return;
-        int entry = owner[u][e.u], k = prefix(u, entry);
-        auto &cycle = child[u];
-        for (int i = 0; i < k; ++i)
-            pair_to(cycle[i], cycle[i ^ 1]);
-        pair_to(entry, v);
-        std::rotate(cycle.begin(), cycle.begin() + k, cycle.end());
+        pairs.emplace_back(from, to);
+        while (!pairs.empty())
+        {
+            auto [u, v] = pairs.back();
+            pairs.pop_back();
+            Link e = g[u][v];
+            mate[u] = e.v;
+            if (u <= n)
+                continue;
+            int entry = owner[u][e.u], k = prefix(u, entry);
+            auto &cycle = child[u];
+            // Save child IDs before rotating the parent cycle.
+            pairs.emplace_back(entry, v);
+            for (int i = k - 1; i >= 0; --i)
+                pairs.emplace_back(cycle[i], cycle[i ^ 1]);
+            std::rotate(cycle.begin(), cycle.begin() + k, cycle.end());
+        }
     }
     void augment(int u, int v)
     {

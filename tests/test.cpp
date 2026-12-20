@@ -328,6 +328,114 @@ void randomized()
         }
     }
 }
+// A graph with no stored adjacency list exercises the public polymorphic API.
+class DirectedChain final : public GraphView
+{
+    int n;
+
+  public:
+    explicit DirectedChain(int count) : n(count) {}
+    int order() const override { return n; }
+    int size() const override { return n - 1; }
+    bool is_directed() const override { return true; }
+    Edge edge(int id) const override { return {id + 1, id + 2, 3}; }
+    int degree(int u) const override { return u < n ? 1 : 0; }
+    Arc arc(int u, int) const override { return {u + 1, u - 1}; }
+};
+
+void deep_graphs()
+{
+    constexpr int n = 100000;
+    DirectedChain chain(n);
+    CHECK(Connectivity::scc(chain).size() == n);
+    CHECK(MaxFlow::solve(chain, 1, n).value == 3);
+    CHECK(MaxFlow::solve(chain, 1, n, MaxFlow::Method::FordFulkerson).value == 3);
+    invalid([&] { Connectivity::tarjan(chain); });
+    {
+        Graph g(n);
+        for (int i = 1; i < n; ++i)
+            g.add_edge(i, i + 1);
+        {
+            auto c = g.tarjan();
+            CHECK(c.points.size() == n - 2 && c.bridges.size() == n - 1 && c.blocks.size() == n - 1);
+        }
+        CHECK(!g.strong_orientation());
+        g.add_edge(n, 1);
+        auto dir = g.strong_orientation().value();
+        Graph oriented(n, true);
+        for (auto [u, v] : dir)
+            oriented.add_edge(u, v);
+        CHECK(oriented.scc().size() == 1);
+    }
+    {
+        // Only the final left vertex needs to displace all previous matches.
+        constexpr int k = n / 2;
+        Graph g(n);
+        for (int i = 1; i < k; ++i)
+        {
+            g.add_edge(i, k + i);
+            g.add_edge(i, k + i + 1);
+        }
+        g.add_edge(k, k + 1);
+        for (const auto &m : {g.hungarian(), g.hopcroft_karp()})
+        {
+            CHECK(m.size == k && m.mate[k] == k + 1);
+            for (int i = 1; i < k; ++i)
+                CHECK(m.mate[i] == k + i + 1 && m.mate[k + i + 1] == i);
+        }
+    }
+    // Random graphs with known answers: a spanning cycle plus random chords.
+    std::mt19937 rng(712);
+    constexpr int count = 20000;
+    Graph g(count), d(count, true);
+    for (int i = 1; i <= count; ++i)
+    {
+        g.add_edge(i, i % count + 1);
+        d.add_edge(i, i % count + 1);
+    }
+    for (int i = 0; i < 2 * count; ++i)
+    {
+        int u = 1 + rng() % count, v = 1 + rng() % count;
+        g.add_edge(u, v);
+        d.add_edge(u, v);
+    }
+    auto c = g.tarjan();
+    CHECK(c.points.empty() && c.bridges.empty() && d.scc().size() == 1);
+}
+
+// An exhaustive cut oracle checks residual backtracking and current arcs.
+void random_flows()
+{
+    std::mt19937 rng(101);
+    for (int rep = 0; rep < 300; ++rep)
+    {
+        int n = 2 + rng() % 7;
+        Graph g(n, true);
+        for (int i = 0; i < 4 * n; ++i)
+        {
+            int u = 1 + rng() % n, v = 1 + rng() % n;
+            g.add_edge(u, v, rng() % 13);
+        }
+        auto capacity = [&](int mask) {
+            Weight sum = 0;
+            for (auto e : g.edges())
+                if ((mask >> e.u & 1) && !(mask >> e.v & 1))
+                    sum += e.w;
+            return sum;
+        };
+        Weight best = INF;
+        for (int mask = 2; mask < (1 << n); mask += 4)
+            best = std::min(best, capacity(mask));
+        for (const auto &f : {g.dinic(1, n), g.ford_fulkerson(1, n)})
+        {
+            int mask = 0;
+            for (int u : f.source_side)
+                mask |= 1 << u;
+            CHECK((mask & 2) && !(mask >> n & 1) && capacity(mask) == best && f.value == best);
+        }
+    }
+}
+
 int main()
 {
     try
@@ -337,7 +445,14 @@ int main()
         paths();
         flows();
         plane();
+        Graph loop(1);
+        loop.add_edge(1, 1);
+        CHECK(loop.min_edge_cover().value() == List{0});
         std::cout << "PASS fixed cases\n";
+        deep_graphs();
+        std::cout << "PASS deep graphs (100000 vertices)\n";
+        random_flows();
+        std::cout << "PASS 300 flow networks against exhaustive cuts\n";
         randomized();
         std::cout << "PASS 400 seeded graphs\n";
     }

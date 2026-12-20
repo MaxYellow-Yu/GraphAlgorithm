@@ -3,6 +3,56 @@
 
 namespace graph
 {
+namespace detail
+{
+// Store only left vertices. Their previous mates recover the intervening
+// right vertices when we flip the path from the free endpoint back to root.
+class AlternatingPath
+{
+    struct Frame
+    {
+        int u, next;
+    };
+    std::vector<Frame> stack;
+
+  public:
+    template <class Accept, class Exhausted>
+    bool augment(const GraphView &g, int root, List &mate, Accept accept, Exhausted exhausted)
+    {
+        stack.clear();
+        stack.push_back({root, 0});
+        while (!stack.empty())
+        {
+            auto &f = stack.back();
+            if (f.next == g.degree(f.u))
+            {
+                exhausted(f.u);
+                stack.pop_back();
+                continue;
+            }
+            int v = g.arc(f.u, f.next++).to;
+            if (!accept(f.u, v))
+                continue;
+            if (mate[v])
+            {
+                stack.push_back({mate[v], 0});
+                continue;
+            }
+            for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+            {
+                int u = it->u;
+                int previous = mate[u];
+                mate[u] = v;
+                mate[v] = u;
+                v = previous;
+            }
+            return true;
+        }
+        return false;
+    }
+};
+} // namespace detail
+
 inline Matching Graph::hungarian() const
 {
     auto side = partition();
@@ -12,27 +62,18 @@ inline Matching Graph::hungarian() const
     auto &mate = result.mate;
     List seen(n + 1);
     int stamp = 0;
-    std::function<bool(int)> augment = [&](int u) {
-        for (auto a : adj[u])
-        {
-            int v = a.to;
-            if (seen[v] == stamp)
-                continue;
-            seen[v] = stamp;
-            if (!mate[v] || augment(mate[v]))
-            {
-                mate[v] = u;
-                mate[u] = v;
-                return true;
-            }
-        }
-        return false;
+    detail::AlternatingPath path;
+    auto accept = [&](int, int v) {
+        if (seen[v] == stamp)
+            return false;
+        seen[v] = stamp;
+        return true;
     };
     for (int u = 1; u <= n; ++u)
         if (!side[u])
         {
             ++stamp;
-            if (augment(u))
+            if (path.augment(*this, u, mate, accept, [](int) {}))
                 ++result.size;
         }
     return result;
@@ -74,25 +115,12 @@ inline Matching Graph::hopcroft_karp() const
         }
         return dist[0] <= n;
     };
-    std::function<bool(int)> augment = [&](int u) {
-        if (!u)
-            return true;
-        for (auto a : adj[u])
-        {
-            int v = a.to;
-            if (dist[mate[v]] == dist[u] + 1 && augment(mate[v]))
-            {
-                mate[u] = v;
-                mate[v] = u;
-                return true;
-            }
-        }
-        dist[u] = n + 1;
-        return false;
-    };
+    detail::AlternatingPath path;
+    auto accept = [&](int u, int v) { return dist[mate[v]] == dist[u] + 1; };
+    auto exhausted = [&](int u) { dist[u] = n + 1; };
     while (layer())
         for (int u = 1; u <= n; ++u)
-            if (!side[u] && !mate[u] && augment(u))
+            if (!side[u] && !mate[u] && path.augment(*this, u, mate, accept, exhausted))
                 ++result.size;
     return result;
 }

@@ -51,129 +51,187 @@ inline bool Graph::is_bipartite() const
     return !partition().empty();
 }
 
-inline Cuts Graph::tarjan() const
+// Both operations use the same DFS. Orientation does not need the block stack.
+inline bool Connectivity::lowlink(const GraphView &g, Cuts *cuts, Orientation *directions)
 {
-    undirected();
-    Cuts result;
-    List tin(n + 1), low(n + 1), stack, stamp(n + 1, -1);
+    if (g.is_directed())
+        throw std::invalid_argument("requires undirected graph");
+    const int n = g.order();
+    List tin(n + 1), low(n + 1), stack, stamp;
     int time = 0;
     auto emit = [&](int stop) {
         Block b;
-        int tag = result.blocks.size();
+        int tag = static_cast<int>(cuts->blocks.size());
         do
         {
             int id = stack.back();
             stack.pop_back();
             b.edges.push_back(id);
-            for (int v : {es[id].u, es[id].v})
+            auto e = g.edge(id);
+            for (int v : {e.u, e.v})
                 if (stamp[v] != tag)
                 {
                     stamp[v] = tag;
                     b.vertices.push_back(v);
                 }
         } while (b.edges.back() != stop);
-        result.blocks.push_back(std::move(b));
+        cuts->blocks.push_back(std::move(b));
     };
-    for (int i = 0; i < size(); ++i)
-        if (es[i].u == es[i].v)
-            result.blocks.push_back({{es[i].u}, {i}});
-    std::function<void(int, int)> dfs = [&](int u, int parent_edge) {
-        tin[u] = low[u] = ++time;
-        int children = 0;
-        bool cut = false;
-        for (auto [v, id] : adj[u])
+    if (cuts)
+    {
+        stamp.assign(n + 1, -1);
+        for (int i = 0; i < g.size(); ++i)
         {
-            // Skip only the tree edge. A parallel edge is a valid back edge.
-            if (id == parent_edge || tin[v] >= tin[u])
-                continue;
-            stack.push_back(id);
-            if (tin[v])
-                low[u] = std::min(low[u], tin[v]);
-            else
+            auto e = g.edge(i);
+            if (e.u == e.v)
+                cuts->blocks.push_back({{e.u}, {i}});
+        }
+    }
+    struct Frame
+    {
+        int u, incoming;
+        int next = 0, children = 0;
+        bool cut = false;
+    };
+    std::vector<Frame> dfs;
+    for (int root = 1; root <= n; ++root)
+    {
+        if (tin[root])
+            continue;
+        if (directions && root != 1)
+            return false;
+        tin[root] = low[root] = ++time;
+        dfs.push_back({root, -1});
+        while (!dfs.empty())
+        {
+            auto &f = dfs.back();
+            int u = f.u;
+            if (f.next < g.degree(u))
             {
-                ++children;
-                dfs(v, id);
-                low[u] = std::min(low[u], low[v]);
-                if (low[v] > tin[u])
-                    result.bridges.push_back(id);
-                if (low[v] >= tin[u])
+                auto [v, id] = g.arc(u, f.next++);
+                if (directions && !(*directions)[id].first)
+                    (*directions)[id] = {u, v};
+                // Skip the incoming edge, but retain parallel back edges.
+                if (id == f.incoming || tin[v] >= tin[u])
+                    continue;
+                if (cuts)
+                    stack.push_back(id);
+                if (tin[v])
+                    low[u] = std::min(low[u], tin[v]);
+                else
                 {
-                    cut = parent_edge != -1 || children > 1;
-                    emit(id);
+                    ++f.children;
+                    tin[v] = low[v] = ++time;
+                    dfs.push_back({v, id});
                 }
+                continue;
+            }
+            // Finish the child before propagating its lowlink to the parent.
+            if (cuts && f.cut)
+                cuts->points.push_back(u);
+            if (cuts && !g.degree(u))
+                cuts->blocks.push_back({{u}, {}});
+            int id = f.incoming;
+            dfs.pop_back();
+            if (dfs.empty())
+                continue;
+            auto &parent = dfs.back();
+            int p = parent.u;
+            low[p] = std::min(low[p], low[u]);
+            if (low[u] > tin[p])
+            {
+                if (directions)
+                    return false;
+                cuts->bridges.push_back(id);
+            }
+            if (cuts && low[u] >= tin[p])
+            {
+                parent.cut = parent.incoming != -1 || parent.children > 1;
+                emit(id);
             }
         }
-        if (cut)
-            result.points.push_back(u);
-        if (adj[u].empty())
-            result.blocks.push_back({{u}, {}});
-    };
-    for (int i = 1; i <= n; ++i)
-        if (!tin[i])
-            dfs(i, -1);
+    }
+    return n != 0;
+}
+
+inline Cuts Connectivity::tarjan(const GraphView &g)
+{
+    Cuts result;
+    lowlink(g, &result, nullptr);
     return result;
 }
 
-inline std::vector<List> Graph::scc() const
+inline std::optional<Orientation> Connectivity::strong_orientation(const GraphView &g)
 {
+    Orientation result(g.size());
+    if (!lowlink(g, nullptr, &result))
+        return std::nullopt;
+    return result;
+}
+
+inline std::vector<List> Connectivity::scc(const GraphView &g)
+{
+    const int n = g.order();
     std::vector<List> result;
-    List tin(n + 1), low(n + 1), active(n + 1), stack;
+    // A finished DFS frame may still belong to an open component.
+    List tin(n + 1), low(n + 1), active(n + 1), stack, next(n + 1), dfs;
     int time = 0;
-    std::function<void(int)> dfs = [&](int u) {
+    auto enter = [&](int u) {
         tin[u] = low[u] = ++time;
         stack.push_back(u);
         active[u] = 1;
-        for (auto a : adj[u])
-        {
-            int v = a.to;
-            if (!tin[v])
-            {
-                dfs(v);
-                low[u] = std::min(low[u], low[v]);
-            }
-            else if (active[v])
-                low[u] = std::min(low[u], tin[v]);
-        }
-        if (low[u] == tin[u])
-        {
-            List component;
-            do
-            {
-                int v = stack.back();
-                stack.pop_back();
-                active[v] = 0;
-                component.push_back(v);
-            } while (component.back() != u);
-            result.push_back(std::move(component));
-        }
+        dfs.push_back(u);
     };
-    for (int u = 1; u <= n; ++u)
-        if (!tin[u])
-            dfs(u);
+    for (int root = 1; root <= n; ++root)
+    {
+        if (tin[root])
+            continue;
+        enter(root);
+        while (!dfs.empty())
+        {
+            int u = dfs.back();
+            if (next[u] < g.degree(u))
+            {
+                int v = g.arc(u, next[u]++).to;
+                if (!tin[v])
+                    enter(v);
+                else if (active[v])
+                    low[u] = std::min(low[u], tin[v]);
+                continue;
+            }
+            dfs.pop_back();
+            if (!dfs.empty())
+            {
+                int p = dfs.back();
+                low[p] = std::min(low[p], low[u]);
+            }
+            if (low[u] == tin[u])
+            {
+                List component;
+                do
+                {
+                    int v = stack.back();
+                    stack.pop_back();
+                    active[v] = 0;
+                    component.push_back(v);
+                } while (component.back() != u);
+                result.push_back(std::move(component));
+            }
+        }
+    }
     return result;
 }
 
-inline std::optional<std::vector<std::pair<int, int>>> Graph::strong_orientation() const
+inline Cuts Graph::tarjan() const
 {
-    undirected();
-    if (!n || !tarjan().bridges.empty())
-        return std::nullopt;
-    std::vector<std::pair<int, int>> dir(size());
-    List seen(n + 1);
-    // Tree edges go down, every other edge goes back to an ancestor.
-    std::function<void(int)> dfs = [&](int u) {
-        seen[u] = 1;
-        for (auto [v, id] : adj[u])
-            if (!dir[id].first)
-            {
-                dir[id] = {u, v};
-                if (!seen[v])
-                    dfs(v);
-            }
-    };
-    dfs(1);
-    if (std::count(seen.begin(), seen.end(), 1) != n)
-        return std::nullopt;
-    return dir;
+    return Connectivity::tarjan(*this);
+}
+inline std::vector<List> Graph::scc() const
+{
+    return Connectivity::scc(*this);
+}
+inline std::optional<Orientation> Graph::strong_orientation() const
+{
+    return Connectivity::strong_orientation(*this);
 }
 } // namespace graph

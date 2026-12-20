@@ -68,7 +68,39 @@ struct Flow
     List source_side;
 };
 
-class Graph
+// Read-only, indexed access. Implementations may store arcs in flat arrays.
+class GraphView
+{
+  public:
+    virtual ~GraphView() = default;
+    virtual int order() const = 0;
+    virtual int size() const = 0;
+    virtual bool is_directed() const = 0;
+    virtual Edge edge(int id) const = 0;
+    virtual int degree(int u) const = 0;
+    virtual Arc arc(int u, int index) const = 0;
+};
+
+using Orientation = std::vector<std::pair<int, int>>;
+
+class Connectivity
+{
+    static bool lowlink(const GraphView &g, Cuts *cuts, Orientation *directions);
+
+  public:
+    static Cuts tarjan(const GraphView &g);
+    static std::vector<List> scc(const GraphView &g);
+    static std::optional<Orientation> strong_orientation(const GraphView &g);
+};
+
+class MaxFlow
+{
+  public:
+    enum class Method { FordFulkerson, Dinic };
+    static Flow solve(const GraphView &g, int s, int t, Method method = Method::Dinic);
+};
+
+class Graph : public GraphView
 {
     int n;
     bool directed;
@@ -99,7 +131,6 @@ class Graph
     }
     List partition() const;
     int euler_start() const;
-    Flow max_flow(int s, int t, bool layered) const;
     Paths heap_paths(int s, const std::vector<Weight> &potential) const;
 
   public:
@@ -109,13 +140,29 @@ class Graph
             throw std::invalid_argument("negative order");
         adj.resize(static_cast<std::size_t>(n) + 1);
     }
-    int order() const
+    int order() const override
     {
         return n;
     }
-    int size() const
+    int size() const override
     {
         return static_cast<int>(es.size());
+    }
+    bool is_directed() const override
+    {
+        return directed;
+    }
+    Edge edge(int id) const override
+    {
+        return es.at(id);
+    }
+    int degree(int u) const override
+    {
+        return static_cast<int>(neighbors(u).size());
+    }
+    Arc arc(int u, int index) const override
+    {
+        return neighbors(u).at(index);
     }
     const std::vector<Edge> &edges() const
     {
@@ -164,11 +211,11 @@ class Graph
     std::optional<Matrix> johnson() const;
     Flow ford_fulkerson(int s, int t) const
     {
-        return max_flow(s, t, false);
+        return MaxFlow::solve(*this, s, t, MaxFlow::Method::FordFulkerson);
     }
     Flow dinic(int s, int t) const
     {
-        return max_flow(s, t, true);
+        return MaxFlow::solve(*this, s, t, MaxFlow::Method::Dinic);
     }
     std::optional<List> min_edge_cover() const;
     List approx_edge_dominating_set() const;
@@ -195,7 +242,13 @@ struct DSU
     }
     int find(int x)
     {
-        return p[x] < 0 ? x : p[x] = find(p[x]);
+        while (p[x] >= 0)
+        {
+            if (p[p[x]] >= 0)
+                p[x] = p[p[x]];
+            x = p[x];
+        }
+        return x;
     }
     bool join(int x, int y)
     {

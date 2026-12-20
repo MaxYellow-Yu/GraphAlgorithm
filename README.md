@@ -1,6 +1,6 @@
 # 图论算法库 GraphAlgorithm
 
-C++17 纯头文件库。用一个 `graph::Graph` 对象保存图，所有查询都是 `const` 成员函数。算法不读写标准输入输出，CLI 负责解析样例和打印结果。默认构建只依赖 C++17 标准库和编译器。
+C++17 纯头文件库。默认使用 `graph::Graph` 保存图，通过 `const` 成员函数查询。连通性和最大流算法也可直接读取自定义图存储。算法不读写标准输入输出，CLI 负责解析样例和打印结果。默认构建只依赖 C++17 标准库和编译器。
 
 ## 1. 从干净目录开始评测
 
@@ -22,6 +22,8 @@ bash run.sh test
 
 ```text
 PASS fixed cases
+PASS deep graphs (100000 vertices)
+PASS 300 flow networks against exhaustive cuts
 PASS 400 seeded graphs
 PASS prim cost 7
 PASS hk size 3
@@ -86,6 +88,34 @@ int main() {
 - `graph::List` 是 `std::vector<int>`，`Weight` 是 `long long`，`Matrix` 是二维权值数组。无穷大为 `graph::INF = LLONG_MAX / 4`。边权、有限距离、费用、流值及计算中的中间和应处于开区间 `(-INF, INF)`。过大的边权抛出 `std::out_of_range`，越界的路径和或费用抛出 `std::overflow_error`。
 - 顶点越界抛出 `std::out_of_range`。错误的图类型、无效的参数或不满足算法前提时抛出 `std::invalid_argument`。返回值写成 `T?` 表示 `std::optional<T>`，无解或检测到负环时须先判断再解引用。
 
+### 使用其他图存储
+
+`GraphView` 是只读抽象基类。`Graph` 用邻接表实现它，`Connectivity` 和 `MaxFlow` 只依赖这个接口。例如，下面的函数接受任意实现了 `GraphView` 的有向网络，调用时不需要把图复制成 `Graph`。
+
+```cpp
+#include "graph.hpp"
+
+graph::Flow solve_network(const graph::GraphView& network, int s, int t) {
+    return graph::MaxFlow::solve(network, s, t, graph::MaxFlow::Method::Dinic);
+}
+```
+
+| 通过 Graph 调用 | 通过 GraphView 调用（以下名称位于 graph 命名空间） |
+|---|---|
+| `g.tarjan()` | `Connectivity::tarjan(g)` |
+| `g.scc()` | `Connectivity::scc(g)` |
+| `g.strong_orientation()` | `Connectivity::strong_orientation(g)` |
+| `g.dinic(s,t)` | `MaxFlow::solve(g,s,t)` |
+| `g.ford_fulkerson(s,t)` | `MaxFlow::solve(g,s,t,MaxFlow::Method::FordFulkerson)` |
+
+自定义存储需要实现以下六个只读方法。算法假定调用期间数据保持一致，索引和边权满足上文约定，不对视图内部的一致性做全图校验。
+
+- `order()`、`size()`、`is_directed()` 分别给出顶点数、原始边数和方向标志。
+- `edge(id)` 按原始边号返回 `Edge`。最大流只读取原始边，独立建立残量网络。
+- `degree(u)` 返回顶点 u 的邻接项数，有向图取出度。`arc(u,i)` 返回编号从 0 开始的第 i 个邻接项 `Arc{to,id}`。无向边的两项共用同一边号，自环也要有两项。
+
+`tests/test.cpp` 的 `DirectedChain` 按下标计算每条边，不存储邻接表，是一个可运行的自定义实现。其余算法仍由 `Graph` 提供。权值类型统一为 `long long`。
+
 ## 3. CLI 自定义输入与输出
 
 命令为 `graph_cli 算法名`。每次从标准输入读一张图，字段用空白分隔。第一行固定 5 个字段，后面正好 m 条边，无测试组数、注释或额外字段。
@@ -141,7 +171,7 @@ edges 0 1 2 3 4 2 3
 | `hierholzer` | `hierholzer() → Trail?` | U/D，希尔霍尔策算法，显式栈逆序拼接 |
 | `postman` | `edmonds_johnson() → Route?` | U，非负权，最优闭合邮递路线，输出 cost 和 trail 的两个序列 |
 
-Tarjan 以父边编号区分平行边。块采用点双连通块约定，桥独立成块，孤立点形成无边块，自环各自成块。强连通定向把 DFS 树边向下定向，返祖边向上定向。Tarjan、二分判定和定向为 O(n+m)，并查集判环和欧拉连通检查为 O((n+m)α(n))。
+Tarjan 以父边编号区分平行边。块采用点双连通块约定，桥独立成块，孤立点形成无边块，自环各自成块。强连通定向在同一次 DFS 中判桥、把树边向下定向、返祖边向上定向，省去构造块的空间。Tarjan、二分判定和定向为 O(n+m)，并查集判环和欧拉连通检查为 O((n+m)α(n))。
 
 欧拉算法只要求非零度顶点在同一弱连通分量。U 需要 0 或 2 个奇度点，D 需要出入度全部相等，或恰有起终点的出度减入度分别为 +1、−1。无边时返回零条边，有顶点时从 1 开始，否则顶点序列也为空。`Trail.vertices[i]` 经 `Trail.edges[i]` 到达下一顶点。Fleury 每次重算桥，耗时 O(m(n+m)+n)。Hierholzer 在连通检查后线性遍历。
 
@@ -154,7 +184,7 @@ Tarjan 以父边编号区分平行边。块采用点双连通块约定，桥独�
 | `hungarian` | `hungarian()` | U 二分图，匈牙利增广路法，O(n(m+1)) |
 | `hk` | `hopcroft_karp()` | U 二分图，Hopcroft–Karp 分层找增广路，O((n+m)√n) |
 | `blossom` | `blossom()` | U 一般图，Edmonds 缩花，简单图 O(n³)，忽略自环 |
-| `edge-cover` | `min_edge_cover() → List?` | U，精确最小边覆盖，返回 edges。存在孤立点时无解 |
+| `edge-cover` | `min_edge_cover() → List?` | U，精确最小边覆盖，返回 edges。存在孤立点时无解。自环可覆盖所在顶点 |
 | `edge-dom` | `approx_edge_dominating_set()` | 无自环 U，极大匹配作为边支配集，返回 edges，2 近似 |
 | `vertex-cover` | `approx_vertex_cover()` | 无自环 U，选择极大匹配所有端点，返回 vertices，2 近似 |
 | `independent` | `approx_independent_set()` | 无自环 U，反复选剩余度最小的点并移除其闭邻域，返回极大独立集 vertices |
@@ -209,4 +239,23 @@ DMP 先忽略自环并合并平行边，用 Tarjan 拆成块。每个非平凡�
 - 可选的 `python tests/compare.py` 需要 Python 和 NetworkX，开发时使用 NetworkX 3.7。它编译 `tests/oracle_driver.cpp`，先用子集动态规划核对 14,000 组带权配对，再对 6,000 张图核对平面性、最大匹配数和邮递费用，同时检查染色。默认脚本不执行这一步。
 - 原来的 `src/` 为独立 OJ 练习，未参与库构建，部分文件含各自的 main。请按脚本分别编译入口文件，避免把全部 cpp 链接到同一程序。
 
-**规模限制**　Tarjan、增广路、定向等使用递归，极深的链可能受系统栈限制。Floyd–Warshall 和 Johnson 返回完整矩阵，占 O(n²) 空间。Fleury、DMP 和一般图匹配在大图上开销较高。大规模欧拉遍历优先选 Hierholzer，二分图最大匹配优先选 HK，最大流优先选 Dinic。
+## 6. 深度与规模测试
+
+Tarjan 割点、桥和块、SCC、强连通定向、两种最大流、匈牙利和 HK 都用堆上的显式栈或路径数组。一般图花算法用队列和循环增广。邮递路线内部的带权花算法也用显式栈遍历嵌套花。二分图边染色仍递归分治，递归深度为 O(log(Δ+1))，与 DFS 路径长度无关。
+
+默认测试包含以下压力用例，无需调大系统栈。
+
+- 100,000 点链检查割点、桥、块、SCC 和两种最大流。闭合成环后验证定向结果强连通。
+- 100,000 点二分图的最后一次增广需要翻转先前的 49,999 对匹配，分别验证匈牙利和 HK 的完整配对。
+- 20,000 点、60,000 边的有向和无向图，在生成环上加入随机边以保留已知答案。
+- 300 张小型随机流网络，枚举源汇割，比较两种最大流的流值和源侧所确定的割容量。
+
+在 Windows MinGW-w64 GCC 15.2 上，默认测试程序的栈保留量为 2 MiB。以下命令把栈限制到 1 MiB，也通过了上述测试。该链接参数适用于 Windows MinGW，常规使用无需添加。
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+g++ -std=c++17 -Iinclude tests/test.cpp '-Wl,--stack,1048576' -o build/smallstack.exe
+.\build\smallstack.exe
+```
+
+压力测试规模不代表所有算法的容量上限。Floyd–Warshall 和 Johnson 返回完整矩阵，占 O(n²) 空间。邮递路线的带权花算法对奇度点数 k 需要 O(k²) 空间。Fleury、DMP 和一般图匹配在大图上开销较高。大规模欧拉遍历优先选 Hierholzer，二分图最大匹配优先选 HK，最大流优先选 Dinic。
