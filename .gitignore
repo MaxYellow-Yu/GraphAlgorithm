@@ -1,0 +1,8 @@
+/src/
+/GraphAlgorithm.zip
+/.build/
+/build/
+*.exe
+*.o
+*.obj
+*.out
